@@ -1,0 +1,76 @@
+{
+  "name": "next-desktop",
+  "productName": "Next",
+  "version": "1.2.0",
+  "description": "A minimal desktop task widget with themes and adjustable transparency",
+  "main": "portable.js",
+  "scripts": {
+    "test": "node tests/next-core.test.cjs && node tests/storage.test.cjs && node tests/native-bridge.test.cjs",
+    "start": "electron .",
+    "dist": "powershell -NoProfile -ExecutionPolicy Bypass -File packaging/build-native.ps1",
+    "dist:electron": "powershell -NoProfile -ExecutionPolicy Bypass -File packaging/build-release.ps1",
+    "icon": "electron build/make-icon.js",
+    "dist:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File packaging/build-native.ps1"
+  },
+  "author": {
+    "name": "SmushDown",
+    "url": "https://github.com/SmushDown"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "44.7.0",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "com.smushdown.next",
+    "productName": "Next",
+    "copyright": "Task Nest: Govindu Sasanka; Next modifications: SmushDown",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "portable.js",
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Next",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Next-Setup-${version}.${ext}"
+    }
+  },
+  "contributors": [
+    {
+      "name": "Govindu Sasanka",
+      "url": "https://github.com/GovinduSasanka"
+    }
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SmushDown/Next.git"
+  },
+  "homepage": "https://github.com/SmushDown/Next",
+  "bugs": {
+    "url": "https://github.com/SmushDown/Next/issues"
+  }
+}
