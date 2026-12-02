@@ -26,7 +26,7 @@ namespace NextDesktop {
   public sealed class MainWindow : Window {
     readonly Store store;
     readonly string exeDirectory, reportPath;
-    readonly bool smoke;
+    readonly bool smoke, resume;
     readonly Dictionary<string, object> prefs;
     readonly WebView2CompositionControl view;
     Forms.NotifyIcon tray;
@@ -38,8 +38,8 @@ namespace NextDesktop {
     string startupStage = "window";
     public int ExitCode { get; private set; }
 
-    public MainWindow(Store dataStore, string directory, string identity, bool isSmoke, string report) {
-      store = dataStore; exeDirectory = directory; smoke = isSmoke; reportPath = report; prefs = store.ReadPrefs();
+    public MainWindow(Store dataStore, string directory, string identity, bool isSmoke, string report, bool isResume) {
+      store = dataStore; exeDirectory = directory; smoke = isSmoke; resume = isResume; reportPath = report; prefs = store.ReadPrefs();
       Title = "Next"; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
       AllowsTransparency = true; Background = System.Windows.Media.Brushes.Transparent; ShowInTaskbar = false;
       Width = 400; Height = 640; ShowActivated = !smoke; Topmost = !smoke && BoolPref("pinned");
@@ -235,6 +235,25 @@ namespace NextDesktop {
       } else MessageBox.Show(error.Message, "Next", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
+    // ===== Isolated renderer acceptance: real controls, native saves and a second process =====
+    async Task CheckUi(string name, string script) {
+      startupStage = "smoke-" + name;
+      string result = await view.CoreWebView2.ExecuteScriptAsync(@"(() => { try {
+        const $ = (selector) => document.querySelector(selector);
+        const check = (value, message) => { if (!value) throw new Error(message); };
+        const visible = (element) => {
+          if (!element) return false;
+          const r = element.getBoundingClientRect(), s = getComputedStyle(element);
+          return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'
+            && Number(s.opacity) > 0 && r.left >= -1 && r.top >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+        };
+        " + script + @"
+        return { ok: true };
+      } catch (error) { return { ok: false, error: error.message }; } })()");
+      var outcome = Json.Object(result);
+      if (outcome == null || !outcome.ContainsKey("ok") || !Convert.ToBoolean(outcome["ok"])) throw new Exception(name + ": " + (outcome == null ? "No renderer result." : Convert.ToString(outcome["error"])));
+    }
+
     async Task SmokeAsync() {
       bool ready = false;
       for (int i = 0; i < 150; i++) {
@@ -242,20 +261,117 @@ namespace NextDesktop {
         if (value == "true") { ready = true; break; } await Task.Delay(100);
       }
       if (!ready) throw new Exception("Native renderer did not load.");
+      var checks = new List<string>();
+      await CheckUi("all-view", @"
+        check(visible($('#btnMenu')) && visible($('#allTab')) && visible($('#addInput')), 'Main controls are clipped or hidden.');
+        check($('#allTab .name').textContent === '全部' && $('#allTab').classList.contains('active'), 'All view is not active.');
+        check(![...document.querySelectorAll('#tabs .name')].some((el) => el.textContent === '今天'), 'Legacy Today tab remains.');
+        check($('#tasks [data-id=sample-one] .t-category').textContent === '工作', 'Work task category is missing.');
+        check($('#tasks [data-id=sample-two] .t-category').textContent === '科研', 'Research task category is missing.');
+        check(document.querySelectorAll('#tasks .task').length === " + (resume ? "3" : "2") + @", 'All view task count is incorrect.');
+        $('[data-id=work][data-cat]').click();
+        check(document.querySelectorAll('#tasks .task').length === 1 && $('#tasks [data-id=sample-one]'), 'Work view did not filter tasks.');
+        $('#allTab').click();
+        check($('#tasks [data-id=sample-one]') && $('#tasks [data-id=sample-two]'), 'All view did not restore cross-category tasks.');
+      ");
+      checks.Add("all-view-and-category-labels");
+      if (resume) {
+        await CheckUi("restart", @"
+          const data = window.__nextSnapshot(), task = data.tasks.find((item) => item.title === 'Native bridge test');
+          check(task && task.catId === 'research', 'Saved research task did not survive restart.');
+          check(data.appearance.theme === 'dark' && data.appearance.transparency === 33, 'Appearance did not survive restart.');
+          check(document.documentElement.dataset.theme === 'dark' && getComputedStyle(document.documentElement).colorScheme === 'dark', 'Saved dark theme is not rendered.');
+          check(Math.abs(Number(getComputedStyle(document.documentElement).getPropertyValue('--surface-alpha')) - .67) < .001, 'Saved transparency is not rendered.');
+          const row = $('#tasks [data-id=' + CSS.escape(task.id) + ']');
+          check(row && row.querySelector('.t-title').textContent === task.title && row.querySelector('.t-category').textContent === '科研', 'Saved task is not rendered in All view.');
+        ");
+        checks.Add("restart-task-and-appearance");
+      } else {
+        await CheckUi("add-task", @"
+          check(visible($('#addCategory')), 'All view category selector is hidden.');
+          $('#addCategory').value = 'research';
+          $('#addCategory').dispatchEvent(new Event('change', { bubbles: true }));
+          $('#addInput').value = 'Native bridge test';
+          $('#addForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          const data = window.__nextSnapshot(), task = data.tasks.find((item) => item.title === 'Native bridge test');
+          check(data.tasks.length === 3 && task && task.catId === 'research', 'New task title or research category is incorrect.');
+          const row = $('#tasks [data-id=' + CSS.escape(task.id) + ']');
+          check(row && row.querySelector('.t-title').textContent === task.title && row.querySelector('.t-category').textContent === '科研', 'New task is not rendered in All view.');
+          check($('#addInput').value === '', 'Task entry was not cleared.');
+        ");
+        checks.Add("add-task-title-and-research-category");
+      }
+      string folder = Path.GetDirectoryName(reportPath);
+      string tasksPicture = Path.Combine(folder, resume ? "native-restart-tasks.png" : "native-tasks.png");
+      await Task.Delay(400);
+      using (var stream = File.Create(tasksPicture)) await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
       await view.CoreWebView2.ExecuteScriptAsync("document.getElementById('btnMenu').click()");
-      await Task.Delay(200);
-      string count = await view.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.theme-option').length");
-      if (count != "7") throw new Exception("Theme menu did not open.");
-      await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('[data-theme-id=dark]').click();var r=document.getElementById('transparencyRange');r.value=33;r.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('menuLayer').innerHTML='';document.getElementById('addCategory').value='research';document.getElementById('addCategory').dispatchEvent(new Event('change',{bubbles:true}));document.getElementById('addInput').value='Native bridge test';document.getElementById('addForm').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));");
+      for (int i = 0; i < 50; i++) {
+        if (await view.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.theme-option').length") == "7") break;
+        await Task.Delay(100);
+      }
+      await Task.Delay(250);
+      await CheckUi("menu", @"
+        const menu = $('.settings-menu');
+        check(visible(menu) && menu.scrollHeight <= menu.clientHeight + 1, 'Settings menu is clipped.');
+        check(document.querySelectorAll('.theme-option').length === 7, 'Theme menu did not open.');
+        const box = menu.getBoundingClientRect();
+        for (const element of menu.querySelectorAll('.theme-option, #transparencyRange, #transparencyValue, .menu-item')) {
+          const r = element.getBoundingClientRect();
+          check(visible(element) && r.left >= box.left && r.right <= box.right + 1 && r.top >= box.top && r.bottom <= box.bottom + 1, 'A settings control is clipped.');
+        }
+        check($('#transparencyRange').min === '0' && $('#transparencyRange').max === '80', 'Transparency range is incorrect.');
+      ");
+      checks.Add("menu-and-controls-visible");
+      if (resume) {
+        await CheckUi("restart-controls", @"
+          check($('[data-theme-id=dark]').getAttribute('aria-pressed') === 'true', 'Saved dark theme is not selected.');
+          check($('#transparencyRange').value === '33' && $('#transparencyValue').textContent === '33%', 'Saved transparency control is incorrect.');
+        ");
+      } else {
+        await CheckUi("seven-themes", @"
+          const styles = [];
+          for (const id of ['light', 'dark', 'forest', 'ocean', 'lavender', 'rose', 'sand']) {
+            const button = $('[data-theme-id=' + id + ']');
+            check(visible(button), 'Theme control is missing: ' + id);
+            button.click();
+            check(document.documentElement.dataset.theme === id && button.getAttribute('aria-pressed') === 'true', 'Theme did not select: ' + id);
+            const style = getComputedStyle($('#card')), colors = style.backgroundColor + '|' + style.color;
+            check(style.backgroundColor !== 'rgba(0, 0, 0, 0)' && !styles.includes(colors), 'Theme colors did not change: ' + id);
+            check(getComputedStyle(document.documentElement).colorScheme === (id === 'dark' ? 'dark' : 'light'), 'Theme color scheme is incorrect: ' + id);
+            styles.push(colors);
+          }
+          $('[data-theme-id=dark]').click();
+        ");
+        checks.Add("seven-rendered-themes");
+        await CheckUi("transparency", @"
+          const range = $('#transparencyRange');
+          for (const value of [0, 33, 80, 33]) {
+            range.value = value;
+            range.dispatchEvent(new Event('input', { bubbles: true }));
+            check($('#transparencyValue').textContent === value + '%', 'Transparency label did not update.');
+            const expected = 1 - value / 100;
+            check(Math.abs(Number(getComputedStyle(document.documentElement).getPropertyValue('--surface-alpha')) - expected) < .001, 'Transparency style did not update.');
+            const parts = getComputedStyle($('#card')).backgroundColor.match(/[\d.]+/g);
+            check(parts && Math.abs((parts.length === 4 ? Number(parts[3]) : 1) - expected) < .001, 'Rendered background alpha is incorrect.');
+          }
+        ");
+        checks.Add("transparency-0-33-80");
+      }
       await Task.Delay(500);
       var saved = Json.Object(File.ReadAllText(store.FilePath("tasknest.json")));
       var appearance = (Dictionary<string, object>)saved["appearance"];
       if (Convert.ToString(appearance["theme"]) != "dark" || Convert.ToInt32(appearance["transparency"]) != 33) throw new Exception("Appearance did not persist.");
       if (((System.Collections.IList)saved["tasks"]).Count != 3) throw new Exception("Native save did not persist new task.");
-      string picture = Path.Combine(Path.GetDirectoryName(reportPath), "native-preview.png");
+      checks.Add("native-file-persistence");
+      string picture = Path.Combine(folder, resume ? "native-restart-preview.png" : "native-preview.png");
       using (var stream = File.Create(picture)) await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-      File.WriteAllText(reportPath, Json.Encode(new { ok = true, runtime = CoreWebView2Environment.GetAvailableBrowserVersionString(null), tasks = 3, themes = 7, transparency = 33, screenshot = picture }));
-      await QuitAsync();
+      await CheckUi("menu-exit", @"
+        const exit = [...document.querySelectorAll('.menu-item')].find((button) => button.textContent.includes('退出 Next'));
+        check(visible(exit), 'Exit menu item is missing or clipped.');
+      ");
+      File.WriteAllText(reportPath, Json.Encode(new { ok = true, phase = resume ? "restart" : "initial", runtime = CoreWebView2Environment.GetAvailableBrowserVersionString(null), tasks = ((System.Collections.IList)saved["tasks"]).Count, themes = 7, transparency = Convert.ToInt32(appearance["transparency"]), checks = checks, screenshot = picture, tasksScreenshot = tasksPicture, quitRequested = true }));
+      await view.CoreWebView2.ExecuteScriptAsync("[...document.querySelectorAll('.menu-item')].find((button) => button.textContent.includes('退出 Next')).click()");
     }
   }
 }

@@ -42,7 +42,7 @@ jobs:
             release/Next-*.zip
             release/SHA256SUMS.txt
             release/native-test/report.json
-            release/native-test/native-preview.png
+            release/native-test/native-*.png
             release/native-test/profile/native-error.log
             release/native-test/profile/webview.log
       - name: Publish version once from main

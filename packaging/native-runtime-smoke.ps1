@@ -14,14 +14,23 @@ if ($check.ExitCode -ne 0 -and $InstallRuntime) {
 } elseif ($check.ExitCode -ne 0) { throw 'Microsoft WebView2 runtime is missing.' }
 $reportFile = Join-Path $TestDirectory 'report.json'
 $profile = Join-Path $TestDirectory 'profile'
-$arguments = @('--smoke-webview', ('--data-dir="' + $profile + '"'), ('--report="' + $reportFile + '"'))
-$process = Start-Process -FilePath $Executable -ArgumentList $arguments -WindowStyle Hidden -PassThru
-if (-not $process.WaitForExit(55000)) {
-  Stop-Process -Id $process.Id
-  throw 'Native integration test exceeded its time limit.'
+$reports = @()
+foreach ($phase in @('initial', 'restart')) {
+  $phaseFile = Join-Path $TestDirectory ($phase + '-report.json')
+  $arguments = @('--smoke-webview', ('--data-dir="' + $profile + '"'), ('--report="' + $phaseFile + '"'))
+  if ($phase -eq 'restart') { $arguments += '--smoke-resume' }
+  $process = Start-Process -FilePath $Executable -ArgumentList $arguments -WindowStyle Hidden -PassThru
+  if (-not $process.WaitForExit(55000)) {
+    Stop-Process -Id $process.Id
+    throw "Native $phase integration test exceeded its time limit."
+  }
+  if (-not (Test-Path -LiteralPath $phaseFile)) { throw "Native $phase test failed without a report: $TestDirectory" }
+  Copy-Item -LiteralPath $phaseFile -Destination $reportFile -Force
+  $report = Get-Content -LiteralPath $phaseFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($process.ExitCode -ne 0 -or -not $report.ok -or -not $report.quitRequested) { throw "Native $phase integration test failed: $phaseFile" }
+  $reports += $report
 }
-if (-not (Test-Path -LiteralPath $reportFile)) { throw "Native test failed without a report: $TestDirectory" }
-$report = Get-Content -LiteralPath $reportFile -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($process.ExitCode -ne 0 -or -not $report.ok) { throw "Native integration test failed: $reportFile" }
-Write-Host 'PASS: native WebView2 renderer, theme menu, appearance persistence and task save.'
+$result = [ordered]@{ ok = $true; restarted = $true; tasks = $reports[1].tasks; themes = $reports[0].themes; transparency = $reports[1].transparency; phases = $reports }
+$result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $reportFile -Encoding UTF8
+Write-Host 'PASS: native menu layout, All view, task creation, seven themes, transparency and persistence after restart.'
 Get-Content -LiteralPath $reportFile -Encoding UTF8

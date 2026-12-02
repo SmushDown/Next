@@ -60,6 +60,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/build-native.ps1
 ./packaging/smoke-test.ps1 -Installer ./release/Next-Setup-1.2.0-x64.exe -Manifest ./release/payload-manifest.json
 ```
 
+原生界面自动验收使用屏幕外的独立测试窗口和临时数据，不访问现有用户配置：
+
+```powershell
+$build = Get-ChildItem release -Directory -Filter 'native-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+./packaging/native-runtime-smoke.ps1 -Executable "$($build.FullName)/payload/Next.exe"
+```
+
+检查包括“…”菜单布局、全部视图与分类、新增科研任务、七种主题、0%/33%/80% 背景透明度，以及从菜单退出后由新进程恢复任务和外观设置。测试报告和截图保存在脚本输出的测试目录，GitHub Actions 也会保存这些结果。
+
 保留 Electron 外壳供兼容开发：
 
 ```powershell
